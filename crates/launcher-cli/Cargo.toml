@@ -1,0 +1,17 @@
+[package]
+name = "launcher-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "moss-cli"
+path = "src/main.rs"
+
+[dependencies]
+launcher-core.workspace = true
+launcher-platform.workspace = true
+tokio.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
