@@ -1,8 +1,10 @@
+pub mod gpu;
 pub mod java_detect;
 pub mod memory;
 pub mod paths;
 pub mod process;
 pub mod secret_store;
+pub mod win_wait;
 
 use thiserror::Error;
 

@@ -1,0 +1,32 @@
+[package]
+name = "launcher-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "moss-launcher"
+path = "src/main.rs"
+
+[features]
+default = []
+# Feature opsional untuk A/B benchmark backend GPU (wgpu DX12/Vulkan) vs default CPU tiny-skia
+gpu-wgpu = ["iced/wgpu"]
+
+[dependencies]
+launcher-core.workspace = true
+launcher-platform.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "tokio",
+    "svg",
+    "image",
+    "canvas",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

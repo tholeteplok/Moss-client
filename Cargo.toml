@@ -5,6 +5,8 @@ members = [
     "crates/launcher-core",
     "crates/launcher-cli",
     "crates/manifest-tool",
+    "crates/launcher-watchdog",
+    "crates/launcher-ui",
 ]
 
 [workspace.package]
@@ -36,6 +38,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Cryptography",
     "Win32_System_SystemInformation",
     "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 tempfile = "3"
 launcher-platform = { path = "crates/launcher-platform" }

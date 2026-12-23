@@ -1,0 +1,18 @@
+[package]
+name = "launcher-watchdog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "launcher-watchdog"
+path = "src/main.rs"
+
+[dependencies]
+launcher-platform.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
