@@ -41,6 +41,12 @@ enum Commands {
         presets_version: u32,
         #[arg(long)]
         manifest_base_url: Option<String>,
+        /// Direktori berisi hasil build `moss-client-mod-<ver>.jar` untuk ikut dibundel
+        #[arg(long)]
+        local_client_mod_dir: Option<PathBuf>,
+        /// Base URL unduhan untuk artefak `moss-client-mod` (opsional)
+        #[arg(long)]
+        client_mod_base_url: Option<String>,
     },
     /// Verifikasi tanda tangan Ed25519 pada versions-index.json & seluruh manifest versi lokal
     Verify {
@@ -89,6 +95,8 @@ async fn run() -> Result<(), String> {
             channel,
             presets_version,
             manifest_base_url,
+            local_client_mod_dir,
+            client_mod_base_url,
         } => {
             let version_list: Vec<String> = versions
                 .split(',')
@@ -115,6 +123,8 @@ async fn run() -> Result<(), String> {
                     presets_version,
                     out_dir: &out_dir,
                     manifest_base_url: manifest_base_url.as_deref(),
+                    local_client_mod_dir: local_client_mod_dir.as_deref(),
+                    client_mod_base_url: client_mod_base_url.as_deref(),
                     signing_key: &signing_key,
                 },
             )

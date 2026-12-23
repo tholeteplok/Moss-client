@@ -3,9 +3,10 @@ use std::path::Path;
 use chrono::Utc;
 use ed25519_dalek::SigningKey;
 use launcher_core::client_manifest::{
-    ClientManifest, LoaderSpec, RuntimeSpec, VersionIndexEntry, VersionsIndex,
+    ClientManifest, LoaderSpec, ManifestFile, RuntimeSpec, VersionIndexEntry, VersionsIndex,
     parse_public_key, verify_signed_json,
 };
+use launcher_core::download::verify::compute_file_sha512;
 use launcher_core::manifest::{FabricMetaClient, MojangManifestClient};
 
 use crate::modrinth::ModrinthResolver;
@@ -17,6 +18,8 @@ pub struct BuildConfig<'a> {
     pub presets_version: u32,
     pub out_dir: &'a Path,
     pub manifest_base_url: Option<&'a str>,
+    pub local_client_mod_dir: Option<&'a Path>,
+    pub client_mod_base_url: Option<&'a str>,
     pub signing_key: &'a SigningKey,
 }
 
@@ -63,7 +66,13 @@ pub async fn build_and_sign_all(
             .await
             .map_err(|e| e.to_string())?;
 
-        let files = modrinth.resolve_stack_for_version(mc_ver).await?;
+        let mut files = modrinth.resolve_stack_for_version(mc_ver).await?;
+        if let Some(mod_dir) = cfg.local_client_mod_dir
+            && let Some(entry) =
+                find_and_hash_client_mod(mod_dir, mc_ver, cfg.client_mod_base_url).await?
+        {
+            files.push(entry);
+        }
         let required_count = files.iter().filter(|f| f.required).count();
         let opt_in_count = files.len() - required_count;
 
@@ -148,4 +157,96 @@ pub fn verify_manifest_dir(manifest_dir: &Path, public_key_encoded: &str) -> Res
     }
 
     Ok(verified_count)
+}
+
+/// Mencari artefak `moss-client-mod-<ver>.jar` (atau `moss-client-mod-<ver>-*.jar`),
+/// menghitung SHA-512 streaming, dan mengembalikan `ManifestFile` siap dibundel.
+pub async fn find_and_hash_client_mod(
+    mod_dir: &Path,
+    mc_version: &str,
+    base_url: Option<&str>,
+) -> Result<Option<ManifestFile>, String> {
+    let entries = std::fs::read_dir(mod_dir)
+        .map_err(|e| format!("gagal membaca {}: {e}", mod_dir.display()))?;
+
+    let exact_name = format!("moss-client-mod-{mc_version}.jar");
+    let prefix = format!("moss-client-mod-{mc_version}-");
+
+    let mut matched = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".jar") || name.ends_with("-sources.jar") || name.ends_with("-dev.jar") {
+            continue;
+        }
+        if name == exact_name || name.starts_with(&prefix) {
+            matched = Some((name, entry.path()));
+            break;
+        }
+    }
+
+    let Some((filename, full_path)) = matched else {
+        tracing::warn!(
+            mc_version,
+            dir = %mod_dir.display(),
+            "artefak moss-client-mod tidak ditemukan untuk versi ini"
+        );
+        return Ok(None);
+    };
+
+    let sha512 = compute_file_sha512(&full_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let size = std::fs::metadata(&full_path)
+        .map_err(|e| format!("gagal membaca ukuran {}: {e}", full_path.display()))?
+        .len();
+
+    let url = match base_url {
+        Some(base) => format!("{}/{filename}", base.trim_end_matches('/')),
+        None => format!("local://client-mod/{filename}"),
+    };
+
+    Ok(Some(ManifestFile {
+        id: "mossclient".to_string(),
+        path: format!("mods/{filename}"),
+        url,
+        sha512,
+        size,
+        category: "client-mod".to_string(),
+        required: true,
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finds_and_hashes_client_mod_skipping_sources_jar() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("moss-client-mod-26.3-0.1.0+26.3-sources.jar"), b"src")
+            .unwrap();
+        std::fs::write(tmp.path().join("moss-client-mod-26.3-0.1.0+26.3.jar"), b"mod-jar-bytes")
+            .unwrap();
+
+        let entry = find_and_hash_client_mod(
+            tmp.path(),
+            "26.3",
+            Some("https://cdn.example.com/mods"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(entry.id, "mossclient");
+        assert_eq!(entry.category, "client-mod");
+        assert!(entry.required);
+        assert_eq!(entry.path, "mods/moss-client-mod-26.3-0.1.0+26.3.jar");
+        assert_eq!(
+            entry.url,
+            "https://cdn.example.com/mods/moss-client-mod-26.3-0.1.0+26.3.jar"
+        );
+        assert_eq!(entry.size, 13);
+        assert_eq!(entry.sha512.len(), 128);
+    }
 }

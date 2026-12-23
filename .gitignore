@@ -36,3 +36,11 @@ Desktop.ini
 /versions/
 /shared/
 *.log
+
+# Gradle / client-mod build outputs
+client-mod/.gradle/
+client-mod/build/
+client-mod/versions/*/build/
+client-mod/versions/*/run/
+client-mod/versions/*/.gradle/
+client-mod/.idea/

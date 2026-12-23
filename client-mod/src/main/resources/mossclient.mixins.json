@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.mossclient.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "GameRendererZoomMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

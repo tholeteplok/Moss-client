@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${version}",
+  "name": "${mod_name}",
+  "description": "Lightweight zero-bloat HUD and QoL client mod tuned for Moss Client (AMD Ryzen 3 5300U / Vega 6).",
+  "authors": ["Moss Client"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.mossclient.MossClientEntry"
+    ]
+  },
+  "mixins": [
+    "mossclient.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${mc_version}",
+    "java": ">=${java_version}",
+    "fabric-api": "*"
+  }
+}
