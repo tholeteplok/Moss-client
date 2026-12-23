@@ -1,0 +1,10 @@
+{
+  "preset_id": "vega6-default",
+  "presets_version": 1,
+  "target_hardware": "Windows, AMD Ryzen 3 5300U (4C/8T, 15W), Radeon Vega 6, RAM 12 GB",
+  "files": [
+    "options.txt",
+    "config/sodium-options.json",
+    "config/immediatelyfast.json"
+  ]
+}

@@ -42,7 +42,7 @@ pub async fn ensure_java_runtime(
     let task = DownloadTask {
         url,
         dest: archive_path.clone(),
-        sha1: None,
+        hash: None,
         size: None,
     };
     download_single_with_retry(http, &task).await?;

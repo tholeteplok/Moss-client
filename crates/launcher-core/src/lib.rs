@@ -1,9 +1,11 @@
 pub mod auth;
+pub mod client_manifest;
 pub mod download;
 pub mod error;
 pub mod events;
 pub mod launch;
 pub mod manifest;
+pub mod sync;
 
 pub use error::{LauncherError, Result};
 pub use events::{EventSink, ProgressEvent, noop_sink};

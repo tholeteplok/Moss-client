@@ -15,6 +15,10 @@ secrets.*
 *.key
 *.pfx
 *.p12
+*.ed25519
+signing-key*
+/keys/
+**/keys/
 google-services.json
 
 # IDE / OS

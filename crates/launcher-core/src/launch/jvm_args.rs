@@ -8,13 +8,46 @@ use crate::auth::session::AuthenticatedSession;
 use crate::error::{LauncherError, Result};
 use crate::manifest::{ArgEntry, MergedVersionProfile, evaluate_rules};
 
+/// Opsi tuning JVM (default dioptimalkan untuk Ryzen 3 5300U 4C/8T & Vega 6).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JvmTuningOptions {
+    /// Nonaktif default: hanya aktifkan bila driver AMD lama memicu false-positive check Sodium.
+    pub disable_sodium_issue2561_check: bool,
+    /// Eksperimental khusus Java 25+ (stabil di JDK 25, nonaktif default sebelum benchmark).
+    pub use_compact_object_headers: bool,
+}
+
 pub struct JvmArgsContext<'a> {
     pub paths: &'a MossPaths,
     pub profile: &'a MergedVersionProfile,
     pub session: &'a AuthenticatedSession,
     pub memory: MemoryPlan,
+    pub tuning: JvmTuningOptions,
     pub target_os: &'a str,
     pub target_arch: &'a str,
+}
+
+/// Menghasilkan flag G1GC 4-core yang aman untuk Java 21 maupun Java 25.
+pub fn default_g1gc_flags(java_major: u32, tuning: JvmTuningOptions) -> Vec<String> {
+    let mut flags = vec![
+        "-XX:+UseG1GC".to_string(),
+        "-XX:+ParallelRefProcEnabled".to_string(),
+        "-XX:MaxGCPauseMillis=50".to_string(),
+        "-XX:+UnlockExperimentalVMOptions".to_string(),
+        "-XX:+DisableExplicitGC".to_string(),
+        "-XX:G1NewSizePercent=20".to_string(),
+        "-XX:G1ReservePercent=20".to_string(),
+        "-XX:G1HeapRegionSize=16M".to_string(),
+    ];
+
+    if tuning.use_compact_object_headers && java_major >= 25 {
+        flags.push("-XX:+UseCompactObjectHeaders".to_string());
+    }
+    if tuning.disable_sodium_issue2561_check {
+        flags.push("-Dsodium.checks.issue2561=false".to_string());
+    }
+
+    flags
 }
 
 /// Menyusun daftar argumen diskrit untuk `javaw.exe` (tanpa shell string concatenation).
@@ -50,9 +83,10 @@ pub fn build_launch_args(ctx: &JvmArgsContext<'_>) -> Result<Vec<String>> {
     );
 
     let mut args = Vec::new();
-    // Heap clamping aman untuk Ryzen 3 5300U / Vega 6 / RAM 12 GB (tuning G1GC penuh di Fase 2)
+    // Heap clamping aman + G1GC 4-core untuk Ryzen 3 5300U / Vega 6 / RAM 12 GB
     args.push(format!("-Xms{}M", ctx.memory.xms_mb));
     args.push(format!("-Xmx{}M", ctx.memory.xmx_mb));
+    args.extend(default_g1gc_flags(ctx.profile.java_major, ctx.tuning));
 
     expand_args(&ctx.profile.jvm_args, &vars, ctx.target_os, ctx.target_arch, &mut args);
 
@@ -202,15 +236,39 @@ mod tests {
                 xms_mb: 4096,
                 xmx_mb: 4096,
             },
+            tuning: JvmTuningOptions::default(),
             target_os: "windows",
             target_arch: "x86_64",
         })
         .unwrap();
 
+        assert!(args.iter().any(|a| a == "-Xms4096M"));
         assert!(args.iter().any(|a| a == "-Xmx4096M"));
+        assert!(args.iter().any(|a| a == "-XX:+UseG1GC"));
+        assert!(args.iter().any(|a| a == "-XX:G1HeapRegionSize=16M"));
+        assert!(args.iter().all(|a| !a.contains("issue2561")));
+        assert!(args.iter().all(|a| !a.contains("UseCompactObjectHeaders")));
         assert!(args.iter().any(|a| a.contains("Moss Client Data")));
         assert!(args.iter().all(|a| !a.contains("${")));
         assert!(args.iter().any(|a| a == "msa"));
         assert!(args.iter().any(|a| a.contains(';')));
+    }
+
+    #[test]
+    fn gates_compact_object_headers_to_java_25_plus() {
+        let tuning = JvmTuningOptions {
+            disable_sodium_issue2561_check: false,
+            use_compact_object_headers: true,
+        };
+        assert!(
+            !default_g1gc_flags(21, tuning)
+                .iter()
+                .any(|f| f == "-XX:+UseCompactObjectHeaders")
+        );
+        assert!(
+            default_g1gc_flags(25, tuning)
+                .iter()
+                .any(|f| f == "-XX:+UseCompactObjectHeaders")
+        );
     }
 }

@@ -4,6 +4,7 @@ members = [
     "crates/launcher-platform",
     "crates/launcher-core",
     "crates/launcher-cli",
+    "crates/manifest-tool",
 ]
 
 [workspace.package]
@@ -21,7 +22,11 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha1 = "0.10"
+sha2 = "0.10"
 hex = "0.4"
+base64 = "0.22"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+rand = "0.8"
 futures-util = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 clap = { version = "4", features = ["derive", "env"] }

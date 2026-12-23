@@ -1,6 +1,7 @@
 pub mod jvm_args;
 pub mod natives;
 
+use std::path::PathBuf;
 use std::process::Child;
 
 use launcher_platform::memory::{compute_safe_memory, query_system_memory};
@@ -8,12 +9,18 @@ use launcher_platform::paths::MossPaths;
 use launcher_platform::process::{LaunchSpec, spawn_minecraft};
 
 use crate::auth::AuthService;
+use crate::client_manifest::{ManifestSource, load_verified_manifest};
 use crate::download::runtime::ensure_java_runtime;
-use crate::download::{DEFAULT_CONCURRENCY, DownloadTask, download_batch, download_single_with_retry};
+use crate::download::{
+    DEFAULT_CONCURRENCY, DownloadTask, ExpectedHash, download_batch, download_single_with_retry,
+};
 use crate::error::{LauncherError, Result};
 use crate::events::{EventSink, ProgressEvent};
 use crate::manifest::mojang::MOJANG_RESOURCES_BASE;
 use crate::manifest::{FabricMetaClient, MojangManifestClient, merge_fabric_over_mojang};
+use crate::sync::{DEFAULT_PRESETS_VERSION, apply_default_preset, sync_manifest_mods};
+
+pub use jvm_args::JvmTuningOptions;
 
 #[derive(Debug, Clone)]
 pub struct LaunchRequest {
@@ -22,6 +29,12 @@ pub struct LaunchRequest {
     pub allow_system_java: bool,
     pub max_memory_override_mb: Option<u64>,
     pub concurrency: usize,
+    pub manifest_source: Option<ManifestSource>,
+    pub manifest_public_key: Option<String>,
+    pub opt_in_mods: Vec<String>,
+    pub apply_preset: bool,
+    pub preset_dir_override: Option<PathBuf>,
+    pub jvm_tuning: JvmTuningOptions,
 }
 
 impl LaunchRequest {
@@ -32,17 +45,25 @@ impl LaunchRequest {
             allow_system_java: false,
             max_memory_override_mb: None,
             concurrency: DEFAULT_CONCURRENCY,
+            manifest_source: None,
+            manifest_public_key: None,
+            opt_in_mods: Vec::new(),
+            apply_preset: true,
+            preset_dir_override: None,
+            jvm_tuning: JvmTuningOptions::default(),
         }
     }
 }
 
-/// Orkestrasi penuh Fase 1:
+/// Orkestrasi penuh Fase 1 + Fase 2:
 /// 1. Validasi sesi Microsoft resmi + hard entitlement check (+ silent refresh).
-/// 2. Fetch manifest Mojang + Fabric Loader + merge profil + deteksi `java_major`.
-/// 3. Siapkan runtime Java (`shared/runtimes/java-<major>` atau fallback sistem).
-/// 4. Unduh paralel (Semaphore 8–12) client jar, libraries, natives, dan assets (SHA-1 streaming).
-/// 5. Ekstrak natives terisolasi ke `versions/<ver>/natives/`.
-/// 6. Spawn `javaw.exe` dengan heap clamping aman.
+/// 2. Opsional: muat & verifikasi Ed25519 manifest client (`versions-index.json` + `<ver>/manifest.json`).
+/// 3. Fetch manifest Mojang + Fabric Loader + merge profil + deteksi `java_major`.
+/// 4. Siapkan runtime Java (`shared/runtimes/java-<major>` atau fallback sistem).
+/// 5. Unduh paralel (Semaphore 8–12) client jar, libraries, natives, dan assets (SHA-1 streaming).
+/// 6. Delta sync bundled mods per versi (SHA-512 streaming + prune stale managed jar).
+/// 7. Terapkan preset `vega6-default` secara write-once (tidak menimpa config user).
+/// 8. Ekstrak natives terisolasi & spawn `javaw.exe` dengan heap clamping + G1GC 4-core.
 pub async fn prepare_and_launch(
     http: &reqwest::Client,
     paths: &MossPaths,
@@ -53,6 +74,24 @@ pub async fn prepare_and_launch(
     paths.ensure_version_dirs(&req.mc_version)?;
 
     let session = auth.ensure_active_session(on_event).await?;
+
+    // Verifikasi & muat client manifest terpisah per versi (bila dikonfigurasi)
+    let client_manifest = if let Some(source) = &req.manifest_source {
+        on_event(ProgressEvent::Status(format!(
+            "Memverifikasi manifest Moss Client (Ed25519) untuk {}...",
+            req.mc_version
+        )));
+        let (_index, manifest) = load_verified_manifest(
+            http,
+            source,
+            &req.mc_version,
+            req.manifest_public_key.as_deref(),
+        )
+        .await?;
+        Some(manifest)
+    } else {
+        None
+    };
 
     on_event(ProgressEvent::Status(format!(
         "Mengambil manifest Mojang & Fabric untuk {}...",
@@ -77,8 +116,12 @@ pub async fn prepare_and_launch(
         .fetch_version_metadata(summary, &meta_cache)
         .await?;
 
+    let pinned_loader = req
+        .fabric_loader
+        .as_deref()
+        .or_else(|| client_manifest.as_ref().map(|m| m.loader.version.as_str()));
     let loader_ver = fabric_client
-        .resolve_loader_version(&req.mc_version, req.fabric_loader.as_deref())
+        .resolve_loader_version(&req.mc_version, pinned_loader)
         .await?;
     let fabric_cache = paths
         .versions_cache_dir()
@@ -105,13 +148,15 @@ pub async fn prepare_and_launch(
 
     // Download client jar
     let client_jar = paths.client_jar(&merged.mc_version)?;
-    on_event(ProgressEvent::Status("Memverifikasi client jar...".to_string()));
+    on_event(ProgressEvent::Status(
+        "Memverifikasi client jar...".to_string(),
+    ));
     download_single_with_retry(
         http,
         &DownloadTask {
             url: merged.client_jar_url.clone(),
             dest: client_jar,
-            sha1: merged.client_jar_sha1.clone(),
+            hash: merged.client_jar_sha1.clone().map(ExpectedHash::Sha1),
             size: merged.client_jar_size,
         },
     )
@@ -124,7 +169,7 @@ pub async fn prepare_and_launch(
         .map(|lib| DownloadTask {
             url: lib.url.clone(),
             dest: paths.libraries_dir().join(&lib.rel_path),
-            sha1: lib.sha1.clone(),
+            hash: lib.sha1.clone().map(ExpectedHash::Sha1),
             size: lib.size,
         })
         .collect();
@@ -146,12 +191,53 @@ pub async fn prepare_and_launch(
             DownloadTask {
                 url: format!("{MOJANG_RESOURCES_BASE}/{prefix}/{}", obj.hash),
                 dest: paths.assets_objects_dir().join(prefix).join(&obj.hash),
-                sha1: Some(obj.hash.clone()),
+                hash: Some(ExpectedHash::Sha1(obj.hash.clone())),
                 size: Some(obj.size),
             }
         })
         .collect();
     download_batch(http, "assets", asset_tasks, req.concurrency, on_event).await?;
+
+    let game_dir = paths.version_dir(&merged.mc_version)?;
+
+    // Delta sync bundel mod khusus versi ini (SHA-512)
+    if let Some(cm) = &client_manifest {
+        on_event(ProgressEvent::Status(format!(
+            "Sinkronisasi delta modpack {}...",
+            merged.mc_version
+        )));
+        let sync_report = sync_manifest_mods(
+            http,
+            &game_dir,
+            cm,
+            &req.opt_in_mods,
+            req.concurrency,
+            on_event,
+        )
+        .await?;
+        on_event(ProgressEvent::Status(format!(
+            "Mod sync selesai: {} diunduh, {} up-to-date, {} usang dihapus",
+            sync_report.downloaded.len(),
+            sync_report.skipped.len(),
+            sync_report.removed.len()
+        )));
+    }
+
+    // Injeksi preset awal vega6-default (write-once, aman untuk setting manual user)
+    if req.apply_preset {
+        let presets_ver = client_manifest
+            .as_ref()
+            .map(|m| m.presets_version)
+            .unwrap_or(DEFAULT_PRESETS_VERSION);
+        let preset_report =
+            apply_default_preset(&game_dir, presets_ver, req.preset_dir_override.as_deref())?;
+        if !preset_report.written.is_empty() {
+            on_event(ProgressEvent::Status(format!(
+                "Preset vega6-default diterapkan: {}",
+                preset_report.written.join(", ")
+            )));
+        }
+    }
 
     // Ekstrak natives terisolasi per versi
     let natives_dir = paths.natives_dir(&merged.mc_version)?;
@@ -177,11 +263,11 @@ pub async fn prepare_and_launch(
         profile: &merged,
         session: &session,
         memory: memory_plan,
+        tuning: req.jvm_tuning,
         target_os: "windows",
         target_arch: "x86_64",
     })?;
 
-    let game_dir = paths.version_dir(&merged.mc_version)?;
     let child = spawn_minecraft(&LaunchSpec {
         java_executable: java_exe,
         working_dir: game_dir,

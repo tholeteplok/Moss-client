@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use sha1::{Digest, Sha1};
+use sha1::Sha1;
+use sha2::{Digest, Sha512};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
 use crate::error::{LauncherError, Result};
 use crate::events::{EventSink, ProgressEvent};
+pub use verify::ExpectedHash;
 
 pub const DEFAULT_CONCURRENCY: usize = 10;
 const MAX_RETRIES: u32 = 3;
@@ -22,12 +24,12 @@ const MAX_RETRIES: u32 = 3;
 pub struct DownloadTask {
     pub url: String,
     pub dest: PathBuf,
-    pub sha1: Option<String>,
+    pub hash: Option<ExpectedHash>,
     pub size: Option<u64>,
 }
 
 /// Mengunduh daftar file secara paralel terbatas (Semaphore 8–12 koneksi) dengan
-/// verifikasi SHA-1 streaming dan atomic `.part` rename.
+/// verifikasi SHA-1/SHA-512 streaming dan atomic `.part` rename.
 pub async fn download_batch(
     http: &reqwest::Client,
     stage: &str,
@@ -91,7 +93,7 @@ pub async fn download_single_with_retry(
     http: &reqwest::Client,
     task: &DownloadTask,
 ) -> Result<u64> {
-    if verify::is_file_valid(&task.dest, task.sha1.as_deref(), task.size).await {
+    if verify::is_file_valid(&task.dest, task.hash.as_ref(), task.size).await {
         return Ok(0);
     }
 
@@ -122,6 +124,38 @@ pub async fn download_single_with_retry(
         attempts: MAX_RETRIES,
         reason: last_reason,
     })
+}
+
+enum StreamHasher {
+    None,
+    Sha1(Sha1),
+    Sha512(Sha512),
+}
+
+impl StreamHasher {
+    fn from_expected(hash: Option<&ExpectedHash>) -> Self {
+        match hash {
+            Some(ExpectedHash::Sha1(_)) => Self::Sha1(Sha1::new()),
+            Some(ExpectedHash::Sha512(_)) => Self::Sha512(Sha512::new()),
+            None => Self::None,
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::None => {}
+            Self::Sha1(h) => h.update(bytes),
+            Self::Sha512(h) => h.update(bytes),
+        }
+    }
+
+    fn finalize_hex(self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Sha1(h) => Some(hex::encode(h.finalize())),
+            Self::Sha512(h) => Some(hex::encode(h.finalize())),
+        }
+    }
 }
 
 async fn try_download_once(http: &reqwest::Client, task: &DownloadTask) -> Result<u64> {
@@ -159,7 +193,7 @@ async fn try_download_once(http: &reqwest::Client, task: &DownloadTask) -> Resul
             source,
         })?;
 
-    let mut hasher = Sha1::new();
+    let mut hasher = StreamHasher::from_expected(task.hash.as_ref());
     let mut written: u64 = 0;
     let mut stream = resp.bytes_stream();
 
@@ -184,16 +218,16 @@ async fn try_download_once(http: &reqwest::Client, task: &DownloadTask) -> Resul
     })?;
     drop(file);
 
-    if let Some(expected) = &task.sha1 {
-        let actual = hex::encode(hasher.finalize());
-        if !actual.eq_ignore_ascii_case(expected) {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(LauncherError::HashMismatch {
-                path: task.dest.display().to_string(),
-                expected: expected.clone(),
-                actual,
-            });
-        }
+    if let (Some(expected), Some(actual)) = (task.hash.as_ref(), hasher.finalize_hex())
+        && !actual.eq_ignore_ascii_case(expected.expected_hex())
+    {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(LauncherError::HashMismatch {
+            algorithm: expected.algorithm(),
+            path: task.dest.display().to_string(),
+            expected: expected.expected_hex().to_string(),
+            actual,
+        });
     }
 
     if task.dest.exists() {

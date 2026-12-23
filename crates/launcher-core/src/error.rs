@@ -57,12 +57,28 @@ pub enum LauncherError {
     #[error("koordinat Maven tidak valid: {0}")]
     InvalidMavenCoordinate(String),
 
-    #[error("verifikasi hash SHA-1 gagal pada {path}: expected {expected}, actual {actual}")]
+    #[error("verifikasi hash {algorithm} gagal pada {path}: expected {expected}, actual {actual}")]
     HashMismatch {
+        algorithm: &'static str,
         path: String,
         expected: String,
         actual: String,
     },
+
+    #[error("tanda tangan Ed25519 manifest tidak valid ({context}): {reason}")]
+    InvalidSignature { context: String, reason: String },
+
+    #[error("public key Ed25519 tidak valid: {0}")]
+    InvalidPublicKey(String),
+
+    #[error("manifest client tidak ditemukan pada {0}")]
+    ManifestNotFound(String),
+
+    #[error("sinkronisasi mod gagal: {0}")]
+    ModSyncFailed(String),
+
+    #[error("preset tidak dapat diterapkan: {0}")]
+    PresetError(String),
 
     #[error("gagal mengunduh {url} setelah {attempts} percobaan: {reason}")]
     DownloadFailed {
